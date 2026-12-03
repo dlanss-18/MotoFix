@@ -10,7 +10,8 @@ dikonsumsi aplikasi Flutter (mobile/web) dan menggunakan MySQL sebagai database.
 - JWT (`jsonwebtoken`) untuk autentikasi
 - `bcrypt` untuk hashing password
 - `zod` untuk validasi request
-- `multer` untuk upload foto
+- `multer` untuk menerima upload foto
+- `cloudinary` untuk penyimpanan foto produk
 - `dotenv`, `cors`, `nodemon` (development)
 
 ## Struktur Folder
@@ -18,37 +19,48 @@ dikonsumsi aplikasi Flutter (mobile/web) dan menggunakan MySQL sebagai database.
 ```
 backend/
 ├── config/
-│   └── db.js                     # Connection pool MySQL + test koneksi
+│   ├── db.js                     # Connection pool MySQL + test koneksi
+│   └── cloudinary.js             # Konfigurasi + upload/hapus foto produk
 ├── controllers/
 │   ├── authController.js         # Register, login, profile, daftar mekanik
 │   ├── customerController.js     # CRUD pelanggan
 │   ├── vehicleController.js      # CRUD kendaraan + foto
-│   └── serviceOrderController.js # CRUD pesanan servis + status + foto
+│   ├── serviceOrderController.js # CRUD pesanan servis + status + foto
+│   ├── serviceController.js      # Daftar harga servis
+│   └── productController.js      # Katalog produk + CRUD admin
 ├── middlewares/
 │   ├── authMiddleware.js         # Verifikasi JWT
 │   ├── roleMiddleware.js         # Pembatasan role admin/mekanik/user
 │   ├── customerScopeMiddleware.js# Scope data pelanggan untuk role user
-│   ├── uploadMiddleware.js       # Multer (JPG/JPEG/PNG, maks 2 MB)
+│   ├── uploadMiddleware.js       # Multer lokal kendaraan/servis (maks 2 MB)
+│   ├── productUploadMiddleware.js# Multer memori produk (maks 5 MB, cek isi file)
 │   ├── validateMiddleware.js     # Validasi Zod
 │   └── errorMiddleware.js        # 404 + error handler terpusat
 ├── routes/
 │   ├── authRoutes.js
 │   ├── customerRoutes.js
 │   ├── vehicleRoutes.js
-│   └── serviceOrderRoutes.js
+│   ├── serviceOrderRoutes.js
+│   ├── serviceRoutes.js          # /api/services
+│   └── productRoutes.js          # /api/products
 ├── validators/
 │   ├── authValidator.js
 │   ├── customerValidator.js
 │   ├── vehicleValidator.js
 │   ├── serviceOrderValidator.js
+│   ├── serviceValidator.js
+│   ├── productValidator.js
 │   └── paramsValidator.js        # Validasi parameter :id
 ├── utils/
-│   └── customerScope.js          # Relasi users.id ↔ customers.user_id
+│   ├── customerScope.js          # Relasi users.id ↔ customers.user_id
+│   └── imageSignature.js         # Deteksi JPG/PNG/WEBP dari magic bytes
 ├── uploads/                      # File foto (di-ignore git, kecuali .gitkeep)
 ├── database/
 │   ├── schema.sql                # Skema final + seed admin opsional
 │   └── migrations/
-│       └── 001_add_role_user.sql # Migration role user + customers.user_id
+│       ├── 001_add_role_user.sql # Migration role user + customers.user_id
+│       ├── 002_add_services_and_products.sql # Harga servis + katalog produk
+│       └── 003_add_cloudinary_product_images.sql # Kolom image_url/public_id
 ├── .env                          # Konfigurasi lokal (tidak di-commit)
 ├── .env.example                  # Contoh konfigurasi
 ├── .gitignore
@@ -95,7 +107,16 @@ CORS_ORIGIN=*
 # Kode undangan registrasi akun staf (admin/mekanik) dari aplikasi.
 # Kosongkan untuk menonaktifkan registrasi staf.
 STAFF_INVITE_CODE=ganti-kode-rahasia
+
+# Cloudinary (foto produk)
+CLOUDINARY_CLOUD_NAME=isi_cloud_name
+CLOUDINARY_API_KEY=isi_api_key
+CLOUDINARY_API_SECRET=isi_api_secret
 ```
+
+Dapatkan ketiga nilai Cloudinary dari **Dashboard Cloudinary → Settings → API
+Keys**. Simpan `CLOUDINARY_API_SECRET` hanya di `.env` backend; jangan pernah
+memasukkannya ke kode Flutter atau mengirimkannya ke frontend.
 
 | Variabel | Keterangan |
 | --- | --- |
@@ -107,6 +128,9 @@ STAFF_INVITE_CODE=ganti-kode-rahasia
 | `JWT_EXPIRES_IN` | Masa berlaku token, mis. `1d`, `12h` |
 | `CORS_ORIGIN` | Origin yang diizinkan; `*` untuk development |
 | `STAFF_INVITE_CODE` | Kode undangan wajib untuk registrasi admin/mekanik |
+| `CLOUDINARY_CLOUD_NAME` | Cloud name akun Cloudinary |
+| `CLOUDINARY_API_KEY` | API key Cloudinary (backend saja) |
+| `CLOUDINARY_API_SECRET` | API secret Cloudinary (backend saja, rahasia) |
 
 Generate secret yang kuat:
 
@@ -170,7 +194,18 @@ Jalankan migration sekali untuk menambah role `user` dan tautan
 
 ```bash
 mysql -u root -p motofix_db < database/migrations/001_add_role_user.sql
+mysql -u root -p motofix_db < database/migrations/002_add_services_and_products.sql
+mysql -u root -p motofix_db < database/migrations/003_add_cloudinary_product_images.sql
 ```
+
+Migration `002` menambahkan tabel `services`, `product_categories`, dan `products`
+beserta data contoh daftar harga servis dan katalog sparepart. Script bersifat
+idempoten (`CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`) sehingga tidak menimpa
+harga yang sudah diubah admin saat dijalankan ulang.
+
+Migration `003` menambahkan `products.image_url` dan `products.image_public_id`,
+lalu menyalin path foto seed lama ke `image_url`. Kolom `photo` tetap dipertahankan
+untuk kompatibilitas. Migration ini juga idempoten dan aman dijalankan ulang.
 
 ## 4. Menjalankan Backend
 
@@ -225,7 +260,7 @@ Authorization: Bearer <token>
 | POST | `/api/auth/register` | Publik | Membuat akun `user` + profil customer otomatis |
 | POST | `/api/auth/login` | Publik | Mendapatkan JWT |
 | GET | `/api/auth/profile` | Semua role | Profil dari token (dipakai memilih dashboard) |
-| GET | `/api/auth/mechanics` | Admin | Daftar akun mekanik |
+| GET | `/api/auth/mechanics` | Admin, User | Daftar akun mekanik (dropdown penugasan & pilihan saat booking) |
 
 ### Customers
 
@@ -255,7 +290,7 @@ Authorization: Bearer <token>
 | --- | --- | --- | --- |
 | GET | `/api/service-orders?status=menunggu&mechanic_id=2&vehicle_id=1` | Admin, Mekanik, User | Admin: semua, mekanik: miliknya, user: pesanan kendaraannya |
 | GET | `/api/service-orders/:id` | Admin, Mekanik, User | Hanya pesanan yang boleh diakses role tersebut |
-| POST | `/api/service-orders/bookings` | User | Booking pelanggan tanpa `mechanic_id` (multipart opsional) |
+| POST | `/api/service-orders/bookings` | User | Booking pelanggan, `mechanic_id` opsional (multipart opsional) |
 | POST | `/api/service-orders` | Admin | Buat pesanan + tugaskan mekanik (JSON/multipart) |
 | PUT | `/api/service-orders/:id` | Admin | Ubah pesanan secara penuh |
 | PATCH | `/api/service-orders/:id/status` | Admin, Mekanik | Ubah status + foto pekerjaan |
@@ -263,6 +298,37 @@ Authorization: Bearer <token>
 
 Role `user` **tidak** dapat memanggil `PATCH .../status`, `PUT`, atau `DELETE`
 pesanan servis (`403`).
+
+### Daftar Harga Servis
+
+| Method | Endpoint | Akses | Keterangan |
+| --- | --- | --- | --- |
+| GET | `/api/services?q=servis` | Admin, Mekanik, User | Customer hanya melihat layanan aktif |
+| GET | `/api/services/:id` | Admin, Mekanik, User | Detail layanan |
+| PUT | `/api/services/:id` | Admin | Ubah nama, deskripsi, ikon, status aktif, dan **harga** |
+
+### Katalog Produk
+
+| Method | Endpoint | Akses | Keterangan |
+| --- | --- | --- | --- |
+| GET | `/api/products?q=oli&category=oli-mesin&available=1` | Admin, Mekanik, User | Cari + filter kategori/ketersediaan |
+| GET | `/api/products/categories` | Admin, Mekanik, User | Kategori + jumlah produk |
+| GET | `/api/products/:id` | Admin, Mekanik, User | Detail produk |
+| POST | `/api/products` | Admin | Tambah produk + foto (`multipart`, field `photo`, maks 5 MB) |
+| PUT | `/api/products/:id` | Admin | Ubah produk/ganti foto; `remove_image=true` untuk hapus foto |
+| DELETE | `/api/products/:id` | Admin | Hapus produk + foto Cloudinary-nya |
+
+`is_available` pada respons bernilai `true` hanya jika status produk aktif dan
+`stock > 0`. Produk menyertakan `image_url` (secure URL Cloudinary) dan
+`image_public_id`. Field `photo` tetap dikirim sebagai alias `image_url` agar
+klien lama tidak rusak.
+
+Foto contoh hasil migration masih memakai `/uploads/products/<nama>.png` sampai
+admin menggantinya. Setelah itu, semua upload baru langsung masuk ke Cloudinary
+folder `motofix/products` dan tidak disimpan permanen di server.
+
+Katalog hanya informasi produk dan harga; tidak ada keranjang, checkout, atau
+pembayaran.
 
 ## 7. Contoh Request & Response
 
@@ -503,18 +569,67 @@ Content-Type: application/json
 
 ## 8. Upload Gambar
 
+### Foto kendaraan & pekerjaan servis
+
 - Field file: **`photo`**.
 - Format: JPG, JPEG, PNG (mime + ekstensi diperiksa).
 - Ukuran maksimal: **2 MB**.
 - Disimpan di `backend/uploads/` dengan nama unik.
-- Path yang disimpan ke database: `/uploads/<nama-file>` — gabungkan dengan base URL
-  di Flutter, mis. `${baseUrl}${vehicle.photo}`.
+- Path yang disimpan ke database: `/uploads/<nama-file>`.
 - Foto lama otomatis dihapus saat diganti atau saat data dihapus.
-- File yatim (request gagal setelah upload) ikut dibersihkan oleh error handler.
 
 `POST /api/vehicles`, `PUT /api/vehicles/:id`, `POST /api/service-orders`,
 `PUT /api/service-orders/:id`, dan `PATCH /api/service-orders/:id/status` menerima
-`multipart/form-data`. Endpoint lain menerima JSON.
+`multipart/form-data`.
+
+### Foto produk (Cloudinary)
+
+- Field file: **`photo`** pada `POST/PUT /api/products`.
+- Format: JPG, JPEG, PNG, WEBP. Tipe dideteksi dari **isi file** (magic bytes),
+  bukan hanya nama atau MIME dari klien.
+- Ukuran maksimal: **5 MB**.
+- Disimpan di Cloudinary folder **`motofix/products`**.
+- Database menyimpan `image_url` (`secure_url`) dan `image_public_id`.
+- Tidak ada file foto produk baru yang disimpan permanen di disk backend.
+- Ganti foto: upload baru → update database → hapus foto lama. Jika update
+  database gagal, foto baru dibatalkan dan foto lama tetap aman.
+- Hapus produk: data dihapus dari MySQL lalu foto Cloudinary dibersihkan,
+  sehingga foto tidak hilang lebih dulu bila database gagal.
+- `remove_image=true` menghapus foto tanpa mengunggah foto baru.
+
+Contoh upload produk:
+
+```bash
+curl -X POST http://localhost:3000/api/products \
+  -H "Authorization: Bearer <TOKEN_ADMIN>" \
+  -F "category_id=1" \
+  -F "name=Shell Advance AX7 1L" \
+  -F "brand=Shell" \
+  -F "price=65000" \
+  -F "stock=10" \
+  -F "is_available=true" \
+  -F "photo=@/path/ke/foto-produk.webp"
+```
+
+Contoh respons (dipotong):
+
+```json
+{
+  "success": true,
+  "message": "Produk berhasil ditambahkan",
+  "data": {
+    "id": 21,
+    "name": "Shell Advance AX7 1L",
+    "image_url": "https://res.cloudinary.com/<cloud>/image/upload/v.../motofix/products/abc123.webp",
+    "image_public_id": "motofix/products/abc123",
+    "is_available": true
+  }
+}
+```
+
+Jika `CLOUDINARY_*` belum diisi, endpoint produk tetap bisa menambah produk tanpa
+foto, tetapi upload foto mengembalikan `503` dengan pesan konfigurasi. Kredensial
+Cloudinary tidak pernah dikembalikan dalam respons API.
 
 ## 9. Status Code
 
@@ -528,6 +643,8 @@ Content-Type: application/json
 | 404 | Data/endpoint tidak ditemukan |
 | 409 | Duplikat (email atau nomor polisi) |
 | 500 | Kesalahan server/database |
+| 502 | Cloudinary gagal mengunggah/menghapus gambar |
+| 503 | Konfigurasi Cloudinary belum lengkap |
 
 ## 10. Pengujian dengan Postman
 
@@ -566,7 +683,8 @@ pm.environment.set('token', res.data.token);
 - Kirim header `Authorization: Bearer <token>` dan `Content-Type: application/json`
   (kecuali upload: biarkan `multipart` diatur oleh `http.MultipartRequest`).
 - `service_date` menggunakan format `YYYY-MM-DD`; `cost` berupa angka.
-- Path foto relatif (`/uploads/...`), gabungkan dengan base URL.
+- `image_url` produk bisa berupa URL Cloudinary absolut atau path seed lama
+  `/uploads/...`; helper `ApiConfig.photoUrl` menangani keduanya.
 - Simpan token di `shared_preferences`/`flutter_secure_storage`, dan tangani `401`
   dengan kembali ke halaman login.
 
@@ -577,7 +695,10 @@ pm.environment.set('token', res.data.token);
 | `Gagal terhubung ke MySQL` | Periksa service MySQL dan nilai `DB_*` di `.env` |
 | `JWT_SECRET belum diatur` | Isi `JWT_SECRET` di `.env` |
 | `Port 3000 sudah dipakai` | Hentikan proses lain atau ubah `PORT` |
-| Upload `400` | Pastikan field bernama `photo`, format JPG/JPEG/PNG, ukuran ≤ 2 MB |
+| Upload kendaraan `400` | Pastikan field bernama `photo`, format JPG/JPEG/PNG, ukuran ≤ 2 MB |
+| Upload produk `400` | Pastikan field `photo`, isi file JPG/JPEG/PNG/WEBP valid, ukuran ≤ 5 MB |
+| Upload produk `503` | Isi `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` lalu restart backend |
+| Upload produk `502` | Periksa kredensial/kuota Cloudinary dan koneksi internet server |
 | `401` padahal sudah login | Token kedaluwarsa / header bukan `Bearer <token>` |
 | `403` saat tambah data | Endpoint tersebut hanya untuk admin |
 | Nomor polisi `409` | `plate_number` bersifat unik di database |
@@ -590,3 +711,6 @@ pm.environment.set('token', res.data.token);
 - Role diperiksa di server, bukan hanya di aplikasi Flutter.
 - Role `user` dibatasi pada data miliknya sendiri (profil, kendaraan, pesanan).
 - `.env` dan isi folder `uploads/` dikecualikan dari git.
+- API secret Cloudinary hanya dibaca backend dan tidak pernah dikirim ke Flutter.
+- Upload/hapus foto produk hanya untuk role admin; customer hanya membaca katalog.
+- Gunakan HTTPS di production agar token dan file tidak dikirim lewat koneksi polos.
