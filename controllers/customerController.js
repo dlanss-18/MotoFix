@@ -3,6 +3,7 @@ const { pool } = require('../config/db');
 const { createError } = require('../middlewares/errorMiddleware');
 const { deleteUploadedPhoto } = require('../middlewares/uploadMiddleware');
 const { findOwnCustomer } = require('../utils/customerScope');
+const { deletePhotoByUrl } = require('../config/cloudinary');
 
 const CUSTOMER_COLUMNS = `
   c.id,
@@ -370,13 +371,14 @@ async function deleteCustomer(req, res) {
     connection.release();
   }
 
-  // Hapus file foto setelah transaksi berhasil.
-  // Kegagalan menghapus foto tidak membatalkan database.
+  // Hapus foto setelah transaksi berhasil. Foto Cloudinary dan file seed lama
+  // keduanya dibersihkan; kegagalan cleanup tidak membatalkan database.
   for (const photo of [...vehiclePhotos, ...orderPhotos]) {
     try {
-      await Promise.resolve(deleteUploadedPhoto(photo));
+      const handled = await deletePhotoByUrl(photo);
+      if (!handled) await deleteUploadedPhoto(photo);
     } catch (error) {
-      console.error('Gagal menghapus file foto:', photo, error.message);
+      console.error('Gagal menghapus foto:', photo, error.message);
     }
   }
 

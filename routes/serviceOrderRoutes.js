@@ -2,7 +2,7 @@ const express = require('express');
 const serviceOrderController = require('../controllers/serviceOrderController');
 const authMiddleware = require('../middlewares/authMiddleware');
 const roleMiddleware = require('../middlewares/roleMiddleware');
-const { upload } = require('../middlewares/uploadMiddleware');
+const { uploadPhoto } = require('../middlewares/uploadMiddleware');
 const { validate } = require('../middlewares/validateMiddleware');
 const {
   createServiceOrderSchema,
@@ -30,7 +30,7 @@ router.get(
 router.post(
   '/bookings',
   roleMiddleware('user'),
-  upload.single('photo'),
+  uploadPhoto,
   validate({ body: createBookingSchema }),
   serviceOrderController.createBooking
 );
@@ -39,7 +39,7 @@ router.post(
 router.post(
   '/',
   roleMiddleware('admin'),
-  upload.single('photo'),
+  uploadPhoto,
   validate({ body: createServiceOrderSchema }),
   serviceOrderController.createServiceOrder
 );
@@ -47,7 +47,7 @@ router.post(
 router.put(
   '/:id',
   roleMiddleware('admin'),
-  upload.single('photo'),
+  uploadPhoto,
   validate({ params: idParamSchema, body: updateServiceOrderSchema }),
   serviceOrderController.updateServiceOrder
 );
@@ -58,7 +58,7 @@ router.put(
 router.patch(
   '/:id/status',
   roleMiddleware('admin', 'mekanik'),
-  upload.single('photo'),
+  uploadPhoto,
   validate({ params: idParamSchema, body: updateStatusSchema }),
   serviceOrderController.updateServiceOrderStatus
 );

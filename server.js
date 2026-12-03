@@ -69,4 +69,11 @@ async function start() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-start();
+// Vercel dapat memilih server.js sebagai entry point. Saat di-import oleh
+// runtime Function, file ini hanya perlu mengekspor app; tidak boleh membuka
+// port atau menunggu testConnection sebelum request pertama.
+if (require.main === module) {
+  start();
+}
+
+module.exports = app;

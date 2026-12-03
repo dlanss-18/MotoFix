@@ -1,100 +1,113 @@
-
-const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const multer = require('multer');
 
-const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
+const { createError } = require('./errorMiddleware');
+const { detectImageType } = require('../utils/imageSignature');
 
-// Pastikan folder uploads tersedia.
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// File ditampung di memori lalu diunggah ke Cloudinary oleh controller.
+// Vercel Function tidak memiliki disk yang bisa ditulis permanen, jadi
+// multer.diskStorage tidak dapat dipakai di production.
+const storage = multer.memoryStorage();
 
-const ALLOWED_MIME_TYPES = [
+const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
+  'image/jpg',
   'image/png',
-];
+]);
 
-const ALLOWED_EXTENSIONS = [
-  '.jpg',
-  '.jpeg',
-  '.png',
-];
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png']);
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
-// =====================================
-// STORAGE
-// =====================================
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, UPLOAD_DIR);
-  },
-
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-
-    const unique = `${Date.now()}-${crypto
-      .randomBytes(8)
-      .toString('hex')}`;
-
-    cb(null, `motofix-${unique}${ext}`);
-  },
-});
-
-// =====================================
-// FILE FILTER
-// =====================================
-
 function fileFilter(req, file, cb) {
-  const ext = path.extname(file.originalname).toLowerCase();
+  const extension = path.extname(file.originalname || '').toLowerCase();
+  const mimeOk = ALLOWED_MIME_TYPES.has((file.mimetype || '').toLowerCase());
+  const extensionOk = ALLOWED_EXTENSIONS.has(extension);
 
-  const mimeOk = ALLOWED_MIME_TYPES.includes(file.mimetype);
-  const extOk = ALLOWED_EXTENSIONS.includes(ext);
-
-  if (!mimeOk || !extOk) {
-    const error = new Error(
-      'Format file harus JPG, JPEG, atau PNG'
+  if (!mimeOk || !extensionOk) {
+    return cb(
+      createError(400, 'Format file harus JPG, JPEG, atau PNG')
     );
-
-    error.status = 400;
-
-    return cb(error);
   }
 
   return cb(null, true);
 }
 
-// =====================================
-// MULTER CONFIGURATION
-// =====================================
-
-const upload = multer({
+const uploader = multer({
   storage,
   fileFilter,
-
   limits: {
     fileSize: MAX_FILE_SIZE,
     files: 1,
   },
 });
 
-// =====================================
-// GET UPLOADED PHOTO PATH
-// =====================================
+const uploadSingle = uploader.single('photo');
 
-function getUploadedPhotoPath(file) {
-  if (!file || !file.filename) {
-    return null;
-  }
+/**
+ * Middleware upload foto kendaraan/pekerjaan servis:
+ * - multipart/form-data, field `photo`
+ * - maksimal 2 MB
+ * - validasi MIME/ekstensi awal + signature isi file
+ */
+function uploadPhoto(req, res, next) {
+  uploadSingle(req, res, (error) => {
+    if (error) {
+      if (error instanceof multer.MulterError) {
+        if (error.code === 'LIMIT_FILE_SIZE') {
+          return next(createError(400, 'Ukuran foto maksimal 2 MB'));
+        }
+        if (error.code === 'LIMIT_UNEXPECTED_FILE') {
+          return next(
+            createError(
+              400,
+              'Field file tidak dikenali. Gunakan field "photo"'
+            )
+          );
+        }
+        return next(createError(400, 'Gagal mengunggah foto'));
+      }
+      return next(error);
+    }
 
-  return `/uploads/${file.filename}`;
+    if (!req.file) return next();
+
+    const detected = detectImageType(req.file.buffer);
+    if (!detected || !['jpg', 'png'].includes(detected.format)) {
+      return next(
+        createError(
+          400,
+          'Isi file bukan gambar JPG atau PNG yang valid'
+        )
+      );
+    }
+
+    // Gunakan tipe hasil deteksi konten, bukan klaim klien.
+    req.file.mimetype = detected.mime;
+    req.file.detectedFormat = detected.format;
+    req.file.detectedExtension = detected.extension;
+
+    return next();
+  });
 }
 
-// =====================================
-// DELETE UPLOADED PHOTO
-// =====================================
+// Nama lama dipertahankan agar route yang sudah ada tidak perlu diubah.
+// `upload` kini memakai memoryStorage, bukan diskStorage.
+const upload = uploadPhoto;
 
+/**
+ * Helper lama untuk path /uploads/... pada data seed. File upload baru tidak
+ * lagi memakai fungsi ini; controller memakai Cloudinary.
+ */
+function getUploadedPhotoPath(file) {
+  return file && file.filename ? `/uploads/${file.filename}` : null;
+}
+
+/**
+ * Hapus file lokal lama (/uploads/...). Hanya dipakai untuk data seed saat
+ * backend berjalan di localhost; di Vercel file tersebut disajikan dari
+ * folder public/.
+ */
 async function deleteUploadedPhoto(photoPath) {
   if (
     !photoPath ||
@@ -106,7 +119,6 @@ async function deleteUploadedPhoto(photoPath) {
 
   const filename = photoPath.slice('/uploads/'.length);
 
-  // Pastikan hanya nama file yang diperbolehkan.
   if (
     !filename ||
     filename !== path.basename(filename) ||
@@ -115,10 +127,10 @@ async function deleteUploadedPhoto(photoPath) {
     return;
   }
 
-  const baseDir = path.resolve(UPLOAD_DIR);
+  const fs = require('fs');
+  const baseDir = path.resolve(__dirname, '..', 'uploads');
   const filePath = path.resolve(baseDir, filename);
 
-  // Proteksi path traversal.
   if (!filePath.startsWith(`${baseDir}${path.sep}`)) {
     return;
   }
@@ -127,20 +139,15 @@ async function deleteUploadedPhoto(photoPath) {
     await fs.promises.unlink(filePath);
   } catch (error) {
     if (error.code !== 'ENOENT') {
-      console.warn(
-        '[UPLOAD CLEANUP ERROR]',
-        error.message
-      );
-
-      throw error;
+      console.warn('[UPLOAD CLEANUP ERROR]', error.message);
     }
   }
 }
 
 module.exports = {
   upload,
+  uploadPhoto,
   getUploadedPhotoPath,
   deleteUploadedPhoto,
-  UPLOAD_DIR,
   MAX_FILE_SIZE,
 };

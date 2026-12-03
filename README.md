@@ -476,13 +476,17 @@ photo: <file .jpg/.jpeg/.png maks 2 MB>
     "brand": "Honda",
     "model": "Beat",
     "year": 2021,
-    "photo": "/uploads/motofix-1763740000000-a1b2c3.png",
+    "photo": "https://res.cloudinary.com/<cloud>/image/upload/v.../motofix/vehicles/abc123.png",
     "created_at": "2026-11-21T16:32:00.000Z"
   }
 }
 ```
 
-Akses foto: `GET http://localhost:3000/uploads/motofix-1763740000000-a1b2c3.png`
+Foto kendaraan dan pesanan servis kini diunggah ke Cloudinary folder
+`motofix/vehicles` dan `motofix/service-orders`. Respons `photo` berupa URL
+`https://...`, sehingga dapat langsung dipakai Flutter di localhost maupun
+Vercel. File seed lama (`/uploads/products/*.png`) tetap tersedia dari folder
+`public/uploads/products/` di Vercel.
 
 Anda juga bisa mengirim JSON tanpa file (tanpa `photo`).
 
@@ -574,9 +578,11 @@ Content-Type: application/json
 - Field file: **`photo`**.
 - Format: JPG, JPEG, PNG (mime + ekstensi diperiksa).
 - Ukuran maksimal: **2 MB**.
-- Disimpan di `backend/uploads/` dengan nama unik.
-- Path yang disimpan ke database: `/uploads/<nama-file>`.
-- Foto lama otomatis dihapus saat diganti atau saat data dihapus.
+- File ditampung di memori, lalu diunggah ke Cloudinary oleh backend.
+- Folder Cloudinary: `motofix/vehicles` dan `motofix/service-orders`.
+- Database menyimpan URL `https://res.cloudinary.com/...` pada kolom `photo`.
+- Foto lama otomatis dihapus dari Cloudinary saat diganti atau saat data dihapus.
+- Tidak ada penulisan file ke disk server, sehingga aman di Vercel Function.
 
 `POST /api/vehicles`, `PUT /api/vehicles/:id`, `POST /api/service-orders`,
 `PUT /api/service-orders/:id`, dan `PATCH /api/service-orders/:id/status` menerima
@@ -710,7 +716,9 @@ pm.environment.set('token', res.data.token);
 - Registrasi publik tidak dapat membuat akun admin maupun mekanik.
 - Role diperiksa di server, bukan hanya di aplikasi Flutter.
 - Role `user` dibatasi pada data miliknya sendiri (profil, kendaraan, pesanan).
-- `.env` dan isi folder `uploads/` dikecualikan dari git.
+- `.env` dikecualikan dari git; gunakan Environment Variables di Vercel.
+- File upload pengguna tidak ditulis ke disk server; foto masuk ke Cloudinary.
+- File seed `public/uploads/products/` disajikan oleh CDN Vercel.
 - API secret Cloudinary hanya dibaca backend dan tidak pernah dikirim ke Flutter.
 - Upload/hapus foto produk hanya untuk role admin; customer hanya membaca katalog.
 - Gunakan HTTPS di production agar token dan file tidak dikirim lewat koneksi polos.

@@ -1,4 +1,4 @@
-
+const fs = require('fs');
 const mysql = require('mysql2/promise');
 require('dotenv').config();
 
@@ -22,7 +22,28 @@ if (
 }
 
 /**
+ * Aiven MySQL mengharuskan TLS. DB_SSL=true mengaktifkan TLS;
+ * DB_SSL_CA_PATH opsional berisi path CA Aiven. Jika CA tidak disediakan,
+ * set DB_SSL_REJECT_UNAUTHORIZED=false (mis. untuk sertifikat self-signed).
+ */
+const DB_SSL = String(process.env.DB_SSL || '').toLowerCase() === 'true';
+const DB_SSL_CA_PATH = (process.env.DB_SSL_CA_PATH || '').trim();
+const DB_SSL_REJECT_UNAUTHORIZED =
+  String(process.env.DB_SSL_REJECT_UNAUTHORIZED || 'true').toLowerCase() !==
+  'false';
+
+const ssl = DB_SSL
+  ? {
+      ...(DB_SSL_CA_PATH
+        ? { ca: fs.readFileSync(DB_SSL_CA_PATH, 'utf8') }
+        : {}),
+      rejectUnauthorized: DB_SSL_REJECT_UNAUTHORIZED,
+    }
+  : undefined;
+
+/**
  * MySQL Connection Pool.
+ * Satu instance untuk seluruh proses (jangan dibuat per request).
  */
 const pool = mysql.createPool({
   host: process.env.DB_HOST || '127.0.0.1',
@@ -30,6 +51,8 @@ const pool = mysql.createPool({
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'motofix_db',
+
+  ...(ssl ? { ssl } : {}),
 
   waitForConnections: true,
   connectionLimit: DB_CONNECTION_LIMIT,
@@ -77,4 +100,3 @@ module.exports = {
   testConnection,
   closePool,
 };
- 

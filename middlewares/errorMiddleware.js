@@ -1,9 +1,4 @@
 
-const {
-  getUploadedPhotoPath,
-  deleteUploadedPhoto,
-} = require('./uploadMiddleware');
-
 /**
  * Membuat error dengan HTTP status.
  */
@@ -130,18 +125,8 @@ function errorHandler(err, req, res, next) {
     }
   }
 
-  // Hapus file jika request gagal setelah upload
-  if (req.file) {
-    try {
-      const filePath = getUploadedPhotoPath(req.file);
-
-      if (filePath) {
-        deleteUploadedPhoto(filePath);
-      }
-    } catch (cleanupError) {
-      console.error('[UPLOAD CLEANUP ERROR]', cleanupError);
-    }
-  }
+  // File upload kini ditampung di memori (memoryStorage), jadi tidak ada
+  // file sementara di disk yang perlu dibersihkan saat request gagal.
 
   return res.status(status).json({
     success: false,

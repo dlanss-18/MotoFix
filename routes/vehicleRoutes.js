@@ -5,7 +5,7 @@ const roleMiddleware = require('../middlewares/roleMiddleware');
 const {
   attachOwnCustomer,
 } = require('../middlewares/customerScopeMiddleware');
-const { upload } = require('../middlewares/uploadMiddleware');
+const { uploadPhoto } = require('../middlewares/uploadMiddleware');
 const { validate } = require('../middlewares/validateMiddleware');
 const {
   createVehicleSchema,
@@ -28,11 +28,11 @@ router.get(
 
 // Admin boleh menambah/mengubah kendaraan pelanggan mana pun.
 // Role user hanya untuk kendaraan miliknya sendiri; customer_id diisi server.
-// upload.single('photo') harus SEBELUM validate agar field multipart terbaca.
+// uploadPhoto harus SEBELUM validate agar field multipart terbaca.
 router.post(
   '/',
   roleMiddleware('admin', 'user'),
-  upload.single('photo'),
+  uploadPhoto,
   attachOwnCustomer,
   validate({ body: createVehicleSchema }),
   vehicleController.createVehicle
@@ -41,7 +41,7 @@ router.post(
 router.put(
   '/:id',
   roleMiddleware('admin', 'user'),
-  upload.single('photo'),
+  uploadPhoto,
   attachOwnCustomer,
   validate({ params: idParamSchema, body: updateVehicleSchema }),
   vehicleController.updateVehicle

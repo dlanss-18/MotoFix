@@ -1,9 +1,11 @@
 const { pool } = require('../config/db');
 const { createError } = require('../middlewares/errorMiddleware');
+const { uploadPhoto, deleteUploadedPhoto } = require('../middlewares/uploadMiddleware');
 const {
-  getUploadedPhotoPath,
-  deleteUploadedPhoto,
-} = require('../middlewares/uploadMiddleware');
+  savePhoto,
+  deletePhotoByUrl,
+  VEHICLE_FOLDER,
+} = require('../config/cloudinary');
 const { requireOwnCustomerId } = require('../utils/customerScope');
 
 const VEHICLE_SELECT = `
@@ -40,11 +42,13 @@ async function ensureCustomerExists(customerId) {
   }
 }
 
+async function cleanupPhoto(photo) {
+  const handled = await deletePhotoByUrl(photo);
+  if (!handled) await deleteUploadedPhoto(photo);
+}
+
 /**
  * GET /api/vehicles?customer_id=1&q=beat
- *
- * Admin & mekanik melihat seluruh kendaraan. Role `user` selalu dibatasi ke
- * kendaraan milik pelanggannya sendiri, apa pun `customer_id` yang dikirim.
  */
 async function getVehicles(req, res) {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -79,9 +83,6 @@ async function getVehicles(req, res) {
   });
 }
 
-/**
- * GET /api/vehicles/:id
- */
 async function getVehicleById(req, res) {
   const { id } = req.params;
 
@@ -114,13 +115,6 @@ async function getVehicleById(req, res) {
   });
 }
 
-/**
- * POST /api/vehicles (admin, atau role user untuk kendaraan sendiri)
- * Mendukung JSON maupun multipart/form-data dengan field file "photo".
- *
- * Untuk role user, kepemilikan kendaraan ditentukan server — bukan dari
- * `customer_id` yang dikirim klien.
- */
 async function createVehicle(req, res) {
   const { plate_number, brand, model, year } = req.body;
 
@@ -132,7 +126,7 @@ async function createVehicle(req, res) {
 
   await ensureCustomerExists(customerId);
 
-  const photo = getUploadedPhotoPath(req.file);
+  const photo = await savePhoto(req.file, VEHICLE_FOLDER);
 
   const [result] = await pool.execute(
     `INSERT INTO vehicles (customer_id, plate_number, brand, model, year, photo)
@@ -149,9 +143,6 @@ async function createVehicle(req, res) {
   });
 }
 
-/**
- * PUT /api/vehicles/:id (admin, atau role user untuk kendaraan sendiri)
- */
 async function updateVehicle(req, res) {
   const { id } = req.params;
 
@@ -183,8 +174,8 @@ async function updateVehicle(req, res) {
   const year = req.body.year ?? existing.year;
 
   let photo = existing.photo;
-  if (req.file) {
-    photo = getUploadedPhotoPath(req.file);
+  if (req.file && req.file.buffer) {
+    photo = await savePhoto(req.file, VEHICLE_FOLDER);
   }
 
   await pool.execute(
@@ -194,8 +185,8 @@ async function updateVehicle(req, res) {
     [customerId, plateNumber, brand, model, year, photo, id]
   );
 
-  if (req.file && existing.photo) {
-    deleteUploadedPhoto(existing.photo);
+  if (photo !== existing.photo && existing.photo) {
+    await cleanupPhoto(existing.photo);
   }
 
   const [rows] = await pool.execute(`${VEHICLE_SELECT} WHERE v.id = ?`, [id]);
@@ -207,10 +198,6 @@ async function updateVehicle(req, res) {
   });
 }
 
-/**
- * DELETE /api/vehicles/:id (admin)
- * Menghapus kendaraan beserta pesanan servisnya (transaksi).
- */
 async function deleteVehicle(req, res) {
   const { id } = req.params;
 
@@ -244,8 +231,10 @@ async function deleteVehicle(req, res) {
     connection.release();
   }
 
-  deleteUploadedPhoto(existingRows[0].photo);
-  orderPhotos.forEach(deleteUploadedPhoto);
+  await cleanupPhoto(existingRows[0].photo);
+  for (const photo of orderPhotos) {
+    await cleanupPhoto(photo);
+  }
 
   res.status(200).json({
     success: true,

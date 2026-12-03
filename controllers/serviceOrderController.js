@@ -1,9 +1,11 @@
 const { pool } = require('../config/db');
 const { createError } = require('../middlewares/errorMiddleware');
+const { uploadPhoto, deleteUploadedPhoto } = require('../middlewares/uploadMiddleware');
 const {
-  getUploadedPhotoPath,
-  deleteUploadedPhoto,
-} = require('../middlewares/uploadMiddleware');
+  savePhoto,
+  deletePhotoByUrl,
+  SERVICE_ORDER_FOLDER,
+} = require('../config/cloudinary');
 const { SERVICE_STATUSES } = require('../validators/serviceOrderValidator');
 const { requireOwnCustomerId } = require('../utils/customerScope');
 
@@ -66,9 +68,13 @@ async function findOrderById(id) {
   return rows[0] || null;
 }
 
+async function cleanupPhoto(photo) {
+  const handled = await deletePhotoByUrl(photo);
+  if (!handled) await deleteUploadedPhoto(photo);
+}
+
 /**
  * GET /api/service-orders?status=menunggu&mechanic_id=2&vehicle_id=1
- * Admin melihat semua; mekanik hanya pesanan yang ditugaskan kepadanya.
  */
 async function getServiceOrders(req, res) {
   const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
@@ -86,7 +92,6 @@ async function getServiceOrders(req, res) {
   const params = [];
 
   if (req.user.role === 'user') {
-    // Pelanggan hanya melihat pesanan dari kendaraannya sendiri.
     const ownCustomerId = await requireOwnCustomerId(req.user.id);
     sql += ' AND c.id = ?';
     params.push(ownCustomerId);
@@ -119,10 +124,6 @@ async function getServiceOrders(req, res) {
   });
 }
 
-/**
- * GET /api/service-orders/:id
- * Mekanik hanya boleh melihat pesanan miliknya.
- */
 async function getServiceOrderById(req, res) {
   const order = await findOrderById(req.params.id);
 
@@ -148,9 +149,6 @@ async function getServiceOrderById(req, res) {
   });
 }
 
-/**
- * POST /api/service-orders (admin)
- */
 async function createServiceOrder(req, res) {
   const { vehicle_id: vehicleId, mechanic_id: mechanicId, complaint, service_date } =
     req.body;
@@ -160,7 +158,7 @@ async function createServiceOrder(req, res) {
 
   const status = req.body.status ?? 'menunggu';
   const cost = req.body.cost ?? 0;
-  const photo = getUploadedPhotoPath(req.file);
+  const photo = await savePhoto(req.file, SERVICE_ORDER_FOLDER);
 
   const [result] = await pool.execute(
     `INSERT INTO service_orders
@@ -178,12 +176,6 @@ async function createServiceOrder(req, res) {
   });
 }
 
-/**
- * POST /api/service-orders/bookings (role user)
- * Pelanggan mengajukan servis untuk kendaraannya sendiri. Mekanik boleh
- * dipilih dari akun terdaftar; jika kosong, mekanik ditentukan admin saat
- * penjadwalan (NULL).
- */
 async function createBooking(req, res) {
   const {
     vehicle_id: vehicleId,
@@ -211,7 +203,7 @@ async function createBooking(req, res) {
     await ensureMechanicExists(mechanicId);
   }
 
-  const photo = getUploadedPhotoPath(req.file);
+  const photo = await savePhoto(req.file, SERVICE_ORDER_FOLDER);
 
   const [result] = await pool.execute(
     `INSERT INTO service_orders
@@ -229,9 +221,6 @@ async function createBooking(req, res) {
   });
 }
 
-/**
- * PUT /api/service-orders/:id (admin)
- */
 async function updateServiceOrder(req, res) {
   const { id } = req.params;
 
@@ -255,8 +244,8 @@ async function updateServiceOrder(req, res) {
   const cost = req.body.cost ?? existing.cost;
 
   let photo = existing.photo;
-  if (req.file) {
-    photo = getUploadedPhotoPath(req.file);
+  if (req.file && req.file.buffer) {
+    photo = await savePhoto(req.file, SERVICE_ORDER_FOLDER);
   }
 
   await pool.execute(
@@ -267,8 +256,8 @@ async function updateServiceOrder(req, res) {
     [vehicleId, mechanicId, complaint, serviceDate, status, cost, photo, id]
   );
 
-  if (req.file && existing.photo) {
-    deleteUploadedPhoto(existing.photo);
+  if (photo !== existing.photo && existing.photo) {
+    await cleanupPhoto(existing.photo);
   }
 
   const order = await findOrderById(id);
@@ -280,12 +269,6 @@ async function updateServiceOrder(req, res) {
   });
 }
 
-/**
- * PATCH /api/service-orders/:id/status
- * Admin dapat mengubah status & biaya.
- * Mekanik dapat mengubah status, mengisi biaya servis (mis. saat menandai
- * selesai), dan mengunggah foto pekerjaan untuk pesanan miliknya.
- */
 async function updateServiceOrderStatus(req, res) {
   const { id } = req.params;
 
@@ -301,8 +284,8 @@ async function updateServiceOrderStatus(req, res) {
   const cost = req.body.cost ?? existing.cost;
 
   let photo = existing.photo;
-  if (req.file) {
-    photo = getUploadedPhotoPath(req.file);
+  if (req.file && req.file.buffer) {
+    photo = await savePhoto(req.file, SERVICE_ORDER_FOLDER);
   }
 
   await pool.execute(
@@ -310,8 +293,8 @@ async function updateServiceOrderStatus(req, res) {
     [req.body.status, cost, photo, id]
   );
 
-  if (req.file && existing.photo) {
-    deleteUploadedPhoto(existing.photo);
+  if (photo !== existing.photo && existing.photo) {
+    await cleanupPhoto(existing.photo);
   }
 
   const order = await findOrderById(id);
@@ -323,9 +306,6 @@ async function updateServiceOrderStatus(req, res) {
   });
 }
 
-/**
- * DELETE /api/service-orders/:id (admin)
- */
 async function deleteServiceOrder(req, res) {
   const { id } = req.params;
 
@@ -338,7 +318,8 @@ async function deleteServiceOrder(req, res) {
   }
 
   await pool.execute('DELETE FROM service_orders WHERE id = ?', [id]);
-  deleteUploadedPhoto(rows[0].photo);
+
+  await cleanupPhoto(rows[0].photo);
 
   res.status(200).json({
     success: true,
