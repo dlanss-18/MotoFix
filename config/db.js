@@ -26,7 +26,10 @@ if (
  * DB_SSL_CA_PATH opsional berisi path CA Aiven. Jika CA tidak disediakan,
  * set DB_SSL_REJECT_UNAUTHORIZED=false (mis. untuk sertifikat self-signed).
  */
-const DB_SSL = String(process.env.DB_SSL || '').toLowerCase() === 'true';
+const DB_HOST = process.env.DB_HOST || '127.0.0.1';
+const DB_SSL_MODE = String(process.env.DB_SSL || 'auto').toLowerCase();
+const IS_AIVEN_HOST = /\.aivencloud\.com$/i.test(DB_HOST);
+const DB_SSL = DB_SSL_MODE === 'true' || (DB_SSL_MODE !== 'false' && IS_AIVEN_HOST);
 const DB_SSL_CA_PATH = (process.env.DB_SSL_CA_PATH || '').trim();
 const DB_SSL_REJECT_UNAUTHORIZED =
   String(process.env.DB_SSL_REJECT_UNAUTHORIZED || 'true').toLowerCase() !==
@@ -46,7 +49,7 @@ const ssl = DB_SSL
  * Satu instance untuk seluruh proses (jangan dibuat per request).
  */
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
+  host: DB_HOST,
   port: DB_PORT,
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
