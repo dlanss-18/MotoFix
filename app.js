@@ -61,6 +61,11 @@ app.get('/api/health', async (req, res) => {
       data: { database: 'connected' },
     });
   } catch (error) {
+    // Catat detailnya di log server, jangan di response (bisa memuat host DB).
+    console.error(
+      '[HEALTH] Pemeriksaan database gagal:',
+      error.code || error.message
+    );
     res.status(503).json({
       success: false,
       message: 'API berjalan tetapi database tidak terhubung',

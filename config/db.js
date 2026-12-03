@@ -31,9 +31,18 @@ const DB_SSL_MODE = String(process.env.DB_SSL || 'auto').toLowerCase();
 const IS_AIVEN_HOST = /\.aivencloud\.com$/i.test(DB_HOST);
 const DB_SSL = DB_SSL_MODE === 'true' || (DB_SSL_MODE !== 'false' && IS_AIVEN_HOST);
 const DB_SSL_CA_PATH = (process.env.DB_SSL_CA_PATH || '').trim();
+
+// Tanpa file CA, sertifikat Aiven ditolak sebagai self-signed pada beberapa
+// lingkungan (termasuk Vercel). Default untuk host Aiven dalam kondisi ini
+// adalah menerima sertifikat agar koneksi tidak gagal. Set variabel ini ke
+// true setelah DB_SSL_CA_PATH diisi dengan CA resmi Aiven.
+const REJECT_RAW = String(
+  process.env.DB_SSL_REJECT_UNAUTHORIZED || ''
+).toLowerCase();
 const DB_SSL_REJECT_UNAUTHORIZED =
-  String(process.env.DB_SSL_REJECT_UNAUTHORIZED || 'true').toLowerCase() !==
-  'false';
+  REJECT_RAW === ''
+    ? !(IS_AIVEN_HOST && !DB_SSL_CA_PATH)
+    : REJECT_RAW !== 'false';
 
 const ssl = DB_SSL
   ? {
